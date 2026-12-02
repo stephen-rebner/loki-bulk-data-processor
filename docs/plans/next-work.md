@@ -11,7 +11,7 @@ session. The owner actions (reserve the NuGet IDs, merge, tag, publish) are list
 | # | Item | Status |
 |---|------|--------|
 | 1 | Samples project (`samples/`) | **Done**: merged into `release/9.0` (#27); see "Implementation record" below |
-| 2 | NuGet publish workflow | After samples (notes below) |
+| 2 | NuGet publish workflow | **Implemented**: `.github/workflows/publish.yml` (see "Implementation record" in section 2); needs the owner's one-time setup before its first run |
 | 3 | `[Obsolete]` on the unused `IAsPrimaryKey` (remove in 10.0) | **Done** in 9.0.0 (not yet published, so no minor needed): `[Obsolete]`, README upgrade-guide row, Core release notes; the SQL package's type forward suppresses CS0618 |
 | 5 | README: a JSON value that cannot be converted | **Done**: README (JSON, Errors, upgrade guide) now says `InvalidOperationException` with the `FormatException` as `InnerException`; new contract test `SaveAsync_ShouldThrowWithADataFreeFormatExceptionAsInnerAndSaveNothing_WhenAJsonValueCannotBeConverted` |
 | 4 | Optional allow-list option for Oracle direct path (`OracleProviderOptions`, additive) | 9.x follow-up, deferred in step 8 |
@@ -106,7 +106,7 @@ repository as the reference example (the README "Documentation" section links th
 
 ## 2. NuGet publish workflow (after samples)
 
-Advice already given to the maintainer; not started.
+Advice given to the maintainer (the plan):
 - Trigger on a **`v*` tag** (or a published GitHub release), not on every merge to `master` (a re-run would try to push the same
   version, and any merge would ship a release). Optionally fail if the tag does not equal `<Version>` in `Directory.Build.props`.
 - **NuGet trusted publishing** (GitHub OIDC, `NuGet/login` action) instead of a long-lived API key; job behind a protected
@@ -115,3 +115,20 @@ Advice already given to the maintainer; not started.
   `--skip-duplicate`. Pin actions by SHA like the rest of the workflow.
 - Prerequisite (owner action): the `LokiBulkDataProcessor.Core` and `.Oracle` IDs must be claimed on nuget.org first (a pushed,
   optionally unlisted `9.0.0-preview.1`, and/or a prefix reservation via account@nuget.org).
+
+**Implementation record** (`.github/workflows/publish.yml`)
+- Trigger: a pushed tag matching `v[0-9]+.[0-9]+.[0-9]+` only (pack.sh accepts only `X.Y.Z` versions, so no prerelease tags).
+  `concurrency: nuget-publish`, never cancelled mid-push.
+- `pack` job (`contents: read`, `id-token: write`, `attestations: write`): fails unless the tag is `v<Version>` and the tagged commit
+  is an ancestor of `origin/master`; runs the unit tests and `build/pack.sh`; `actions/attest-build-provenance` v4.2.2 on the three
+  nupkgs; uploads them as `nuget-packages-<tag>`. Integration tests are not re-run: the owner tags only after the `master` push run is
+  green (it runs the same commit).
+- `publish` job: `environment: nuget` (required reviewers), `permissions: id-token: write` only; downloads the artifact, prints sha256,
+  `NuGet/login` v1.2.0 with `user: ${{ vars.NUGET_USER }}`, then `dotnet nuget push` Core, SQL, Oracle with `--skip-duplicate`
+  (a re-run after a partial failure pushes only what is missing).
+- Every action pinned to a full SHA with a `# vX.Y.Z` comment; `download-artifact` stays on v4 to match `upload-artifact` v4. Checked
+  with `actionlint`. Not run yet (it needs a tag and the owner setup below).
+- **Owner setup before the first tag:** (1) create the `nuget` environment with required reviewers (optionally restrict it to `v*`
+  tags); (2) add the environment variable `NUGET_USER` = the nuget.org account name; (3) on nuget.org, add a trusted publishing
+  policy for `stephen-rebner/loki-bulk-data-processor`, workflow `publish.yml`, environment `nuget`; (4) the package IDs must already
+  be claimed (the reservation step in `9.0.0-progress.md`); (5) optionally protect `v*` tags with a tag ruleset.
