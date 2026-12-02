@@ -1,15 +1,18 @@
 # Publishes the three packages to nuget.org when a release tag (vX.Y.Z) is pushed. Nothing else publishes.
 #
-# Flow: `pack` checks that the tag equals <Version> in Directory.Build.props and that the tagged commit is on master, runs the
-# unit tests, packs and checks the packages with build/pack.sh (the same script as the CI `pack` job), attests their build
-# provenance and uploads them. `publish` runs in the protected `nuget` environment (a maintainer must approve it), exchanges
-# the job's GitHub OIDC token for a short-lived NuGet API key (NuGet trusted publishing: no long-lived key is stored) and pushes
-# Core first, then the SQL Server and Oracle packages, which depend on it.
+# Flow: `pack` checks that the tag equals <Version> in Directory.Build.props, that the tagged commit is the tip of master and that
+# the CI workflow (dotnet.yml) succeeded for it, runs the unit tests, packs and checks the packages with build/pack.sh (the same
+# script as the CI `pack` job) and uploads them with their sha256 sums as job outputs. It holds no id-token: no build or test code
+# runs with signing or publishing rights. `attest` (no checkout) verifies the sums and attests the packages' build provenance.
+# `publish` runs in the protected `nuget` environment (a maintainer must approve it), exchanges
+# the job's GitHub OIDC token for a short-lived NuGet API key (NuGet trusted publishing: no long-lived key is stored), verifies the
+# sums again and pushes Core first, then the SQL Server and Oracle packages, which depend on it.
 #
-# One-time setup (owner): the `nuget` environment with required reviewers, an environment variable NUGET_USER (the nuget.org
-# account name, not a secret), and a trusted publishing policy on nuget.org for this repository, workflow file `publish.yml`
-# and environment `nuget`. Push the tag only after the CI run for that commit on master is green (integration tests run there,
-# not here). See docs/plans/9.0.0-progress.md, "Before publishing (owner actions)".
+# One-time setup (owner), REQUIRED before the first tag: the `nuget` environment with required reviewers and deployment limited
+# to `v*` tags (a job naming an environment that does not exist creates it unprotected), an environment variable NUGET_USER (the
+# nuget.org profile name, not a secret), a trusted publishing policy on nuget.org for this repository, workflow file `publish.yml`
+# and environment `nuget`, and a tag ruleset on `v*` (creation restricted to admins, no update or deletion). Before approving, the
+# reviewer checks the run's commit is the tip of master. See docs/plans/next-work.md, section 2.
 
 name: Publish to NuGet
 
@@ -32,27 +35,35 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      id-token: write      # signs the provenance attestation
-      attestations: write  # stores it
+      actions: read       # reads the CI runs for the tagged commit
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         persist-credentials: false
-        fetch-depth: 0     # full history, so the master ancestry check below works
-    - name: Check the tag matches <Version> and the commit is on master
+        fetch-depth: 0     # full history, so origin/master is available below
+    - name: Check the tag, the commit and its CI run
       env:
         TAG: ${{ github.ref_name }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         version=$(grep -oP '<Version>\K[^<]+' Directory.Build.props | head -n 1)
         if [[ "$TAG" != "v$version" ]]; then
           echo "::error::Tag $TAG does not match <Version>$version</Version> in Directory.Build.props (expected v$version)"
           exit 1
         fi
-        if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
-          echo "::error::Tag $TAG points at $GITHUB_SHA, which is not on master; tag the merge commit on master"
+        master=$(git rev-parse origin/master)
+        if [[ "$GITHUB_SHA" != "$master" ]]; then
+          echo "::error::Tag $TAG points at $GITHUB_SHA, but master is at $master; tag the tip of master"
           exit 1
         fi
-        echo "Publishing $version from $GITHUB_SHA"
+        green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/dotnet.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success&per_page=1" --jq '.total_count')
+        if [[ "$green" -lt 1 ]]; then
+          echo "::error::No successful CI (dotnet.yml) push run for $GITHUB_SHA; wait for it to pass on master, then re-run this workflow"
+          exit 1
+        fi
+        echo "Publishing $version from $GITHUB_SHA (master tip, CI green)"
     - name: Setup .NET
       uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
       with:
@@ -61,10 +72,12 @@ jobs:
       run: dotnet test LokiBulkDataProcessor.UnitTests -c Release
     - name: Pack and check the packages
       run: bash build/pack.sh artifacts/packages
-    - name: Attest build provenance
-      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-      with:
-        subject-path: artifacts/packages/*.nupkg
+    - name: Package checksums
+      id: sums
+      working-directory: artifacts/packages
+      run: |
+        sha256sum ./*.nupkg
+        { echo 'sums<<SUMS_END'; sha256sum ./*.nupkg; echo 'SUMS_END'; } >> "$GITHUB_OUTPUT"
     - name: Upload the packages
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
@@ -72,12 +85,38 @@ jobs:
         path: artifacts/packages/*.nupkg
         if-no-files-found: error
 
-  publish:
+  attest:
+    # No checkout and no build: only the downloaded packages, checked against pack's sums, are signed.
     needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write      # signs the provenance attestation
+      attestations: write  # stores it
+    steps:
+    - name: Download the packages
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: nuget-packages-${{ github.ref_name }}
+        path: packages
+    - name: Verify the packages against pack's checksums
+      env:
+        SUMS: ${{ needs.pack.outputs.sums }}
+      working-directory: packages
+      run: |
+        [[ $(printf '%s\n' "$SUMS" | grep -c '\.nupkg$') -eq 3 ]] || { echo "::error::Expected three package checksums"; exit 1; }
+        printf '%s\n' "$SUMS" | sha256sum --check --strict -
+    - name: Attest build provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-path: packages/*.nupkg
+
+  publish:
+    needs: [pack, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Protected environment: required reviewers approve before this job starts, and the nuget.org trusted publishing policy
-    # accepts tokens from this environment only.
+    # accepts tokens from this environment only. No checkout: no repository code runs here.
     environment: nuget
     permissions:
       id-token: write      # the OIDC token NuGet/login exchanges for a short-lived API key
@@ -87,12 +126,17 @@ jobs:
       with:
         name: nuget-packages-${{ github.ref_name }}
         path: packages
+    - name: Verify the packages against pack's checksums
+      env:
+        SUMS: ${{ needs.pack.outputs.sums }}
+      working-directory: packages
+      run: |
+        [[ $(printf '%s\n' "$SUMS" | grep -c '\.nupkg$') -eq 3 ]] || { echo "::error::Expected three package checksums"; exit 1; }
+        printf '%s\n' "$SUMS" | sha256sum --check --strict -
     - name: Setup .NET
       uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
       with:
         dotnet-version: 10.0.x
-    - name: Package checksums
-      run: sha256sum packages/*.nupkg
     - name: Log in to NuGet (trusted publishing)
       id: login
       uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0

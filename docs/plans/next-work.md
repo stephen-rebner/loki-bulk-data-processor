@@ -119,16 +119,25 @@ Advice given to the maintainer (the plan):
 **Implementation record** (`.github/workflows/publish.yml`)
 - Trigger: a pushed tag matching `v[0-9]+.[0-9]+.[0-9]+` only (pack.sh accepts only `X.Y.Z` versions, so no prerelease tags).
   `concurrency: nuget-publish`, never cancelled mid-push.
-- `pack` job (`contents: read`, `id-token: write`, `attestations: write`): fails unless the tag is `v<Version>` and the tagged commit
-  is an ancestor of `origin/master`; runs the unit tests and `build/pack.sh`; `actions/attest-build-provenance` v4.2.2 on the three
-  nupkgs; uploads them as `nuget-packages-<tag>`. Integration tests are not re-run: the owner tags only after the `master` push run is
-  green (it runs the same commit).
-- `publish` job: `environment: nuget` (required reviewers), `permissions: id-token: write` only; downloads the artifact, prints sha256,
+- `pack` job (`contents: read`, `actions: read`, no id-token): fails unless the tag is `v<Version>`, the tagged commit is the tip of
+  `origin/master` and a `dotnet.yml` push run for it succeeded (so integration tests and the dependency gates passed); runs the unit
+  tests and `build/pack.sh`; outputs the three sha256 sums; uploads the nupkgs as `nuget-packages-<tag>`.
+- `attest` job (`id-token: write`, `attestations: write`, no checkout, so no build code holds signing rights): verifies the sums, then
+  `actions/attest-build-provenance` v4.2.2 on the three nupkgs.
+- `publish` job: `environment: nuget` (required reviewers), `permissions: id-token: write` only, no checkout; downloads the artifact,
+  verifies the sums,
   `NuGet/login` v1.2.0 with `user: ${{ vars.NUGET_USER }}`, then `dotnet nuget push` Core, SQL, Oracle with `--skip-duplicate`
   (a re-run after a partial failure pushes only what is missing).
 - Every action pinned to a full SHA with a `# vX.Y.Z` comment; `download-artifact` stays on v4 to match `upload-artifact` v4. Checked
   with `actionlint`. Not run yet (it needs a tag and the owner setup below).
-- **Owner setup before the first tag:** (1) create the `nuget` environment with required reviewers (optionally restrict it to `v*`
-  tags); (2) add the environment variable `NUGET_USER` = the nuget.org account name; (3) on nuget.org, add a trusted publishing
-  policy for `stephen-rebner/loki-bulk-data-processor`, workflow `publish.yml`, environment `nuget`; (4) the package IDs must already
-  be claimed (the reservation step in `9.0.0-progress.md`); (5) optionally protect `v*` tags with a tag ruleset.
+- Security review (no Critical): fixed W3 (any old 9.0.0 commit on master passed; now master tip + green CI), W4 (build code ran with
+  id-token; now a separate `attest` job) and W5 (no integrity check between jobs; now sha256 verified in `attest` and `publish`).
+  W1/W2 are owner settings, now required below. Not done (suggestions): lock files / package source mapping, a per-tag concurrency
+  group, passing the key via config instead of the command line.
+- **Owner setup before the first tag (all required):** (1) create the `nuget` environment with required reviewers and deployment
+  limited to `v*` tags; it must exist first, since a job naming a missing environment creates it UNPROTECTED; (2) add the environment
+  variable `NUGET_USER` = the nuget.org profile name; (3) on nuget.org, a trusted publishing policy for
+  `stephen-rebner/loki-bulk-data-processor`, workflow `publish.yml`, environment `nuget` (the environment field is what keeps other
+  jobs from getting a key), packages `LokiBulkDataProcessor*`; (4) a tag ruleset on `v*`: creation restricted to admins, update and
+  deletion blocked (GitHub runs the `publish.yml` of the tagged commit, so who can tag is the real control); (5) reserve the
+  `LokiBulkDataProcessor*` prefix via account@nuget.org (not blocking). Before approving a run, check its commit is the tip of master.

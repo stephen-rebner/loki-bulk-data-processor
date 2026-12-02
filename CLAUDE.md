@@ -208,8 +208,8 @@ Testcontainers Oracle; 30-minute timeout) and `pack` (after `unit`: `bash build/
 and fails unless there are exactly three nupkgs at `<Version>`, SQL and Oracle depend on Core `[Version, next major)`, no nuspec
 has a test-only dependency, and each has its dll, XML docs and README; prints their sha256; uploads them as the `nuget-packages`
 artifact on pushes only; it never publishes). Publishing is `.github/workflows/publish.yml` only: on a `vX.Y.Z` tag it checks the tag
-equals `<Version>` and the commit is on `master`, runs the unit tests and `build/pack.sh`, attests provenance, then (after approval
-in the protected `nuget` environment) logs in with NuGet trusted publishing (OIDC, no stored key) and pushes Core, then SQL, then
+equals `<Version>`, the commit is the tip of `master` and its CI run is green, runs the unit tests and `build/pack.sh` (no id-token),
+attests provenance in a separate job without checkout, then (after approval in the protected `nuget` environment, checksums verified) logs in with NuGet trusted publishing (OIDC, no stored key) and pushes Core, then SQL, then
 Oracle with `--skip-duplicate`. The Oracle image reference lives only in `OracleTestDatabase.Image`; the job greps it
 from there (keep it a one-line literal with `@sha256:`); `sqlserver-integration` fails unless `SqlServerTestDatabase.Image` is tag +
 digest pinned. The workflow runs with `permissions: contents: read`, every checkout has `persist-credentials: false`, and every
