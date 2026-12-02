@@ -102,6 +102,25 @@ public abstract partial class BulkProcessorContractTests
         await TheTestDbModelValuesShouldBe("One", "Two");
     }
 
+    /// <summary>
+    /// The JSON reader converts values during the copy, so a value that does not convert fails inside the provider's write:
+    /// the README documents the result as Loki's InvalidOperationException with the reader's data-free FormatException as
+    /// InnerException, and nothing saved (the earlier, valid rows are rolled back with Loki's own transaction).
+    /// </summary>
+    [Test]
+    public async Task SaveAsync_ShouldThrowWithADataFreeFormatExceptionAsInnerAndSaveNothing_WhenAJsonValueCannotBeConverted()
+    {
+        using Stream json = ContractRows.TestDbModelsJsonWithAnUnconvertibleLastRow(TestDbModelsTable, ContractRows.TwoTestDbModels());
+
+        Func<Task> action = () => BulkProcessor.SaveAsync(json, TestDbModelsTable);
+
+        var thrown = await action.Should().ThrowAsync<InvalidOperationException>().WithMessage("*failed. See InnerException for details.");
+        thrown.WithInnerException<FormatException>()
+            .WithMessage("A value in JSON column 'BoolColumn' could not be converted to the declared type 'bool'.");
+        thrown.Which.Message.Should().NotContain(ContractRows.UnconvertibleBool);
+        await TheTestDbModelsTableShouldBeEmpty();
+    }
+
     private async Task SaveJsonInsideACallerTransactionAsync(TestDbModel[] rows, bool commit)
     {
         await using DbConnection connection = await OpenConnectionAsync();

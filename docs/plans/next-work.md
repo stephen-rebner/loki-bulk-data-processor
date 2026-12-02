@@ -10,9 +10,10 @@ session. The owner actions (reserve the NuGet IDs, merge, tag, publish) are list
 
 | # | Item | Status |
 |---|------|--------|
-| 1 | Samples project (`samples/`) | **Implemented** on a branch from `release/9.0` (see "Implementation record" below); `code-review` Warnings and most Suggestions fixed; PR open into `release/9.0` (not merged) |
+| 1 | Samples project (`samples/`) | **Done**: merged into `release/9.0` (#27); see "Implementation record" below |
 | 2 | NuGet publish workflow | After samples (notes below) |
-| 3 | `[Obsolete]` on the unused `IAsPrimaryKey` (remove in 10.0) | 9.x follow-up |
+| 3 | `[Obsolete]` on the unused `IAsPrimaryKey` (remove in 10.0) | **Done** in 9.0.0 (not yet published, so no minor needed): `[Obsolete]`, README upgrade-guide row, Core release notes; the SQL package's type forward suppresses CS0618 |
+| 5 | README: a JSON value that cannot be converted | **Done**: README (JSON, Errors, upgrade guide) now says `InvalidOperationException` with the `FormatException` as `InnerException`; new contract test `SaveAsync_ShouldThrowWithADataFreeFormatExceptionAsInnerAndSaveNothing_WhenAJsonValueCannotBeConverted` |
 | 4 | Optional allow-list option for Oracle direct path (`OracleProviderOptions`, additive) | 9.x follow-up, deferred in step 8 |
 
 ## 1. Samples project
@@ -98,8 +99,9 @@ repository as the reference example (the README "Documentation" section links th
   failure that leaves no customer or orders); the staging import (20,000 rows moved, a duplicate SKU gives 409 and the batch
   is removed from staging, unique index still VALID). Logs: no passwords, no row values. Benchmark `--engine all` passed its
   `COUNT(*)` checks (10,000 rows, median: SQL Server Loki 74 ms vs EF Core 947 ms, Oracle 80 ms vs 369 ms; local Docker).
-- Open (library, not samples): the README's JSON section claims a bare `FormatException`, and the two providers word a missing
-  mapped source column differently; worth a README fix and a contract test.
+- Open (library, not samples): the two providers word a missing mapped source column differently (SQL Server
+  `ColumnMappingMismatch`, Oracle `SourceColumnNotFound`); needs a decision and a contract test. (The README's bare
+  `FormatException` claim is fixed: item 5.)
 - Before publishing: the main README links `tree/master/samples`; those links 404 until the samples reach `master`.
 
 ## 2. NuGet publish workflow (after samples)

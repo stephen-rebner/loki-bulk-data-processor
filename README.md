@@ -277,8 +277,10 @@ The JSON overloads read a document with a `tableName`, a typed `columns` list an
 - JSON `null` is saved as NULL. Booleans must be JSON `true`/`false` or the strings `"true"`/`"false"` (any case); `1`,
   `0` or `"yes"` throw. Dates should be ISO 8601; other formats are read with the invariant culture (`03/04/2026` is
   4 March on every server).
-- A value that cannot be converted to its column's type throws a `FormatException` that names only the column and type,
-  never the value.
+- A value that cannot be converted to its column's type fails the save with an `InvalidOperationException`
+  (`Bulk copy to '{table}' failed. See InnerException for details.`) whose `InnerException` is a `FormatException` that
+  names only the column and type, never the value. Nothing is saved: the conversion happens during the copy, inside the
+  save's transaction.
 - The payload is parsed with a maximum depth of 64, without comments or trailing commas, and buffered in memory in full:
   set `MaxJsonPayloadBytes` for payloads you do not control (for example 10 MB to start with).
 
@@ -369,9 +371,9 @@ catch (InvalidOperationException ex) when (ex.InnerException is SqlException { N
 | Exception | When |
 |-----------|------|
 | `ArgumentException` / `ArgumentNullException` | Bad arguments (thrown synchronously), an unknown provider name, a transaction of another driver. Oracle: an invalid table name (see [Oracle](#oracle)). |
-| `InvalidOperationException` | The copy failed: `Bulk copy to 'dbo.Posts' failed (SQL Server error 547). See InnerException for details.` or `... failed (Oracle error ORA-02291) ...`. A destination column that does not exist: `The given column mappings does not match up with any column in the destination table.` Also: the connection could not be opened (`Could not open a connection or begin a transaction for provider 'SqlServer'. See InnerException for details.`), registration errors, and `RequireDataMappingForJson` with no mapping. |
+| `InvalidOperationException` | The copy failed: `Bulk copy to 'dbo.Posts' failed (SQL Server error 547). See InnerException for details.` or `... failed (Oracle error ORA-02291) ...`. A destination column that does not exist: `The given column mappings does not match up with any column in the destination table.` Also: the connection could not be opened (`Could not open a connection or begin a transaction for provider 'SqlServer'. See InnerException for details.`), registration errors, `RequireDataMappingForJson` with no mapping, and a JSON value that cannot be converted to its column's type (the `InnerException` is a `FormatException`). |
 | `OperationCanceledException` | The token was cancelled. |
-| `InvalidDataException`, `JsonException`, `FormatException` | The JSON payload is invalid, too large or holds a value that cannot be converted. |
+| `InvalidDataException`, `JsonException` | The JSON payload is invalid (schema, unsupported type, malformed JSON) or larger than `MaxJsonPayloadBytes`. |
 | `NotSupportedException` | Oracle: a source column type the provider cannot bind (for example `object`). |
 
 Driver messages (on the `InnerException`) can contain row values, for example SQL Server's
@@ -773,6 +775,7 @@ public class ImportService(IBulkProcessorFactory factory)
 | The legacy `AddLokiBulkDataProcessor(connectionString, ...)` throws `ArgumentException` at registration for a blank connection string. | Make sure the connection string is configured at startup. ✅ |
 | Mappings are instantiated and validated at registration, not at the first save, and two mappings for the same model type or `SourceTableName` fail at startup with `InvalidOperationException` (8.x silently used the first). | Remove the duplicate; fix mappings that only failed when first used. ⚠️ |
 | One `DataMapping` lookup rule (#16): the explicit `sourceName`, else a non-blank `DataTable.TableName`, else the destination table name. A `DataTable` with an empty `TableName` now uses the destination name. | Check `DataMapping`s whose `SourceTableName` equals a destination you write unnamed `DataTable`s to. ⚠️ |
+| `IAsPrimaryKey` is `[Obsolete]` and will be removed in 10.0. Primary-key mapping was never implemented: no mapping step returns it. | Remove any reference to it. ✅ |
 | Models with get-only (for example computed `=>`) or set-only properties no longer throw `NullReferenceException` (#19): those properties are skipped and **not saved**, and a destination column matched only by one is left NULL. Static properties and indexers are never copied. Mapping a get-only property explicitly throws `ArgumentException` before connecting. | Give any property you need persisted a public getter and setter. ⚠️ |
 
 **Behaviour of a save**
@@ -796,7 +799,7 @@ public class ImportService(IBulkProcessorFactory factory)
 |--------------|-----------------|
 | Booleans must be JSON `true`/`false` or the strings `"true"`/`"false"` (any case); `1`, `0`, `"yes"` and `""` now throw instead of becoming `false`. | Send real booleans. ⚠️ |
 | Dates that are not ISO 8601 are read with the invariant culture (`03/04/2026` is 4 March on every host), not the server's culture. | Send ISO 8601 dates. ⚠️ |
-| A value that cannot be converted throws a `FormatException` naming only the column and type, without an `InnerException` (the BCL exception quoted the value). A number that does not fit its type (`1e20` for `int`) throws the same. | Catch `FormatException`; validate payloads before sending them. ✅ |
+| A value that cannot be converted fails the save with `InvalidOperationException` (`Bulk copy to '{table}' failed. See InnerException for details.`); its `InnerException` is a `FormatException` naming only the column and type, which has no `InnerException` of its own (the BCL exception quoted the value). A number that does not fit its type (`1e20` for `int`) fails the same way. | Catch `InvalidOperationException` and check `InnerException is FormatException`; validate payloads before sending them. ⚠️ |
 | The payload is parsed with explicit options (maximum depth 64, no comments or trailing commas), the same as the defaults. New: `SaveAsync(stream, destinationTableName)`, `RequireDataMappingForJson`, `MaxJsonPayloadBytes`. | For payloads you do not fully trust, use `SaveAsync(stream, destinationTableName)` (see [JSON](#json)). ✅ |
 
 **Logging**

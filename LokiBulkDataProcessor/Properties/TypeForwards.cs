@@ -14,7 +14,9 @@ using Loki.BulkDataProcessor.Mappings.Interfaces;
 [assembly: TypeForwardedTo(typeof(DataMapping))]
 [assembly: TypeForwardedTo(typeof(AbstractMapping))]
 [assembly: TypeForwardedTo(typeof(IToDestination))]
+#pragma warning disable CS0618 // IAsPrimaryKey is obsolete (removed in 10.0) but stays forwarded until then
 [assembly: TypeForwardedTo(typeof(IAsPrimaryKey))]
+#pragma warning restore CS0618
 [assembly: TypeForwardedTo(typeof(IMapDataTableSource))]
 [assembly: TypeForwardedTo(typeof(IModelMapping))]
 [assembly: TypeForwardedTo(typeof(LokiLoggingOptions))]

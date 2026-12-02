@@ -82,6 +82,30 @@ public static class ContractRows
         })
     });
 
+    /// <summary>
+    /// A Loki JSON payload for the TestDbModels columns whose LAST row holds <see cref="UnconvertibleBool"/> in BoolColumn (a bool
+    /// column): the earlier rows are valid, so the failure comes from the reader during the copy, after rows were sent.
+    /// </summary>
+    public static Stream TestDbModelsJsonWithAnUnconvertibleLastRow(string tableName, params TestDbModel[] validRows) => Utf8Json(new
+    {
+        tableName,
+        columns = new[]
+        {
+            Column("StringColumn", "string"), Column("DateColumn", "datetime"),
+            Column("BoolColumn", "bool"), Column("NullableBoolColumn", "bool"), Column("NullableDateColumn", "datetime")
+        },
+        data = validRows
+            .Select(row => (object)new { row.StringColumn, row.DateColumn, row.BoolColumn, row.NullableBoolColumn, row.NullableDateColumn })
+            .Append(new
+            {
+                StringColumn = "Bad", validRows[0].DateColumn, BoolColumn = UnconvertibleBool,
+                NullableBoolColumn = (bool?)null, NullableDateColumn = (DateTime?)null
+            })
+    });
+
+    /// <summary>Not a JSON boolean nor "true"/"false", so Loki's JSON reader rejects it for a bool column.</summary>
+    public const string UnconvertibleBool = "yes";
+
     /// <summary>A Loki JSON payload with PostDataMapping's source columns (ATitle, ContentA, ABlogId), so it only loads through that mapping.</summary>
     public static Stream MappedPostsJson(string tableName, int blogId, params string[] titles) => Utf8Json(new
     {
